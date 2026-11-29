@@ -13,8 +13,12 @@ public final class Core {
     private Core() {}
     public static final String ORIGIN="https://scripting.nulls.gg", API=ORIGIN+"/api";
     public static final String AUTHORS="https://raw.githubusercontent.com/Patrick-9936/nb-scripts-authors/android-script-library/list.txt";
-    /** Project proxy: API bridge for the web build, plus owner-only registry and statistics. */
-    public static final String PROXY="https://sl.3-107-57-112.sslip.io";
+    /** Project proxy (Supabase Edge Function): owner-only registry and statistics. The VPS is retired. */
+    public static final String PROXY="https://esmqzozbwufdixcxgtts.supabase.co/functions/v1/library-proxy";
+    /** Public catalog built every 20 minutes by the "Catalog" workflow; same shape as the proxy's /data/catalog. */
+    public static final String CATALOG="https://raw.githubusercontent.com/Patrick-9936/nb-scripts-authors/catalog/catalog.json";
+    /** A snapshot older than this is ignored and the catalog is assembled from the API directly. */
+    public static final long CATALOG_MAX_AGE_MS=3L*60*60*1000;
     public static final String[] BP_IDS={"08d59fd7-b5ba-41c0-ac91-0ec36ad2fda7","27debbd9-1800-453b-98cb-778faebf03ec","850fa2e7-b6a8-4f65-a4d7-15e730772380","0118efa9-4916-4258-896d-08d8fa6cb447","67308acc-a26a-423d-9bd4-0a483aaddc16","ef7f2daf-ecb6-4b45-b54a-05be2abf3028","27df50dd-9b42-480b-ba29-252cb5b7d390","d406daa9-299a-4c1f-8e38-7c0b7447f0e3","588e2a5d-b1da-4ab1-af06-90fbf82ad845","06e2388f-caee-4434-a2b5-729b837d0c63","4a66586c-2d0e-48b8-b7a8-82dbd31f60ba","9984be89-1a06-469a-b6e4-4fb9cf6fdcc6","90c21bbe-dfd4-4bf0-b0a8-26f5a9c193e5","19c252fe-337b-4830-b42b-831ccb1fd019","7425f7c2-3a70-4655-8a55-aa6e40b55cac","a3526238-44ab-4465-b338-a26a0bac9009","0f1e4985-d6f2-4acc-8629-bc052fae5df9","3b448328-99e4-4c63-ac08-1a6144299386","2793b21b-a1b2-47e6-a777-7dde43388332","6c60b2c1-90df-4ed6-9d65-f72cb3df959c","5e9dfbe2-dc36-4492-b2f7-163b2b61b507","3e4e283d-0950-4d29-9694-0b788c6f2151","a709ece0-ff74-4271-acae-9fdb0b6edb86","6dfa1632-da82-4c48-9028-83b11729396a","afc1c68c-34f3-4808-ad44-4d0019fa2a7c","9f654a06-ff46-4150-8313-eb602e245103","5ba9cf79-aa86-4979-9c60-c3fff5f5503f","13d8a58d-aa94-483a-8423-20da88dac86a","b464565d-f0c7-4f0d-a178-3cfeaf0bb6dd","5a35d6df-3180-4ea0-bb9d-554eae8071cb","e8798ee0-3ced-4863-ae18-9c64d49ea7d2","e42bf28e-fb71-473e-a90c-e8181a1caf2c"};
     public static final String[] BP_NAMES={"Уровень здоровья","Уровень атаки","Уровень супера","Уровень боя","Скорость движения, %","Скорость перезарядки, %","Множитель заряда супера, %","Автозаряд супера, %","Автозаряд гипера, %","Откат гаджета, %","Дополнительные питомцы","Урон яда, %","Регенерация, %","Выключить яд","Сложность ботов","Щит после возрождения, с","Разрешить гаджеты","Разрешить звёздные силы","Разрешить гиперзаряды","Количество снаряжения","Кубики из ящиков","Выключить усиление яда","Смещение появления","Ограничить вход","Кубики из бойцов, %","Показать выбор бойца","Разрешить ранний выход","Чат боя","Усиления гаджетов","Усиления звёздных сил","Усиления гиперзаряда","Тики автозаряда"};
     public static final int[] DEFAULT={11,11,11,11,100,100,100,0,0,100,0,20,13,0,4,3,1,1,1,2,1,0,0,-1,100,0,0,0,1,1,1,20};
@@ -39,6 +43,18 @@ public final class Core {
     }
     public static String mapInternalId(String input){if(input==null)return null;String value=input.trim();if(value.matches("[A-Za-z0-9_-]+:[A-Za-z0-9_-]+"))return value;try{URI uri=URI.create(value);if(!(uri.getScheme().equalsIgnoreCase("https")||uri.getScheme().equalsIgnoreCase("http"))||!"link.nulls.gg".equalsIgnoreCase(uri.getHost()))return null;if(!uri.getPath().startsWith("/nulls-brawl/createAndJoinRoom/"))return null;for(String part:uri.getRawQuery().split("&")){int split=part.indexOf('=');if(split<0)continue;String key=java.net.URLDecoder.decode(part.substring(0,split),"UTF-8"),room=java.net.URLDecoder.decode(part.substring(split+1),"UTF-8");if(key.equals("roomname")&&room.regionMatches(true,0,"map:",0,4)){String id=room.substring(4);return id.matches("[A-Za-z0-9_-]+:[A-Za-z0-9_-]+")?id:null;}}}catch(Exception ignored){}return null;}
     public static String mapLink(String internal){String id=mapInternalId(internal);if(id==null)throw new IllegalArgumentException("Некорректная ссылка на карту");try{return "https://link.nulls.gg/nulls-brawl/createAndJoinRoom/en?roomname="+java.net.URLEncoder.encode("map:"+id,"UTF-8")+"&friendly=1&side=0";}catch(java.io.UnsupportedEncodingException impossible){throw new IllegalStateException(impossible);}}
+    /** Search used on the author profile: name, description and uuid, case-insensitive. */
+    public static List<JSONObject> searchScripts(List<JSONObject> scripts,String query){String q=query==null?"":query.toLowerCase(Locale.ROOT).trim();if(q.isEmpty())return new ArrayList<>(scripts);List<JSONObject> out=new ArrayList<>();for(JSONObject s:scripts)if((s.optString("name")+" "+s.optString("description")+" "+s.optString("uuid")).toLowerCase(Locale.ROOT).contains(q))out.add(s);return out;}
+    /** Library filters. period: 0 any, 1 week, 2 month, 3 three months. only: 0 all, 1 favorites, 2 with a map. */
+    public static final int[] PERIOD_DAYS={0,7,30,90};
+    public static boolean passes(JSONObject s,int period,int only,Set<String> favorites,long now){
+        int days=PERIOD_DAYS[Math.max(0,Math.min(PERIOD_DAYS.length-1,period))];
+        if(days>0&&now-FavoriteUpdates.changedAt(s)>days*86400000L)return false;
+        if(only==1&&(favorites==null||!favorites.contains(s.optString("uuid"))))return false;
+        if(only==2&&s.optString("user_map_id","").isEmpty()&&s.optString("user_map_internal_id","").isEmpty())return false;
+        return true;
+    }
+    public static boolean isUuid(String id){return id!=null&&id.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");}
     public static void requireUuid(String id){if(id==null||!id.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"))throw new IllegalArgumentException("Некорректный UUID");}
     public static boolean scriptingHost(String host){return "scripting.nulls.gg".equalsIgnoreCase(host)||"scripting.donutquine.dev".equalsIgnoreCase(host);}
     public static String scriptId(String input){

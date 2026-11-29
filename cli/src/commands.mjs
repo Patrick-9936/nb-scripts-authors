@@ -2,9 +2,10 @@
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { Api, ApiError, connect, persist } from "./api.mjs";
-import { fetchRegistry, loadCatalog, reference, search, sortScripts } from "./catalog.mjs";
+import { changedAt, favoriteUpdates, fetchRegistry, filterScripts, loadCatalog, loadStaticCatalog, reference, search, sortScripts } from "./catalog.mjs";
 import { battleLink, isUuid, parseBattleLink, parseSetting } from "./battle.mjs";
 import { DEFAULTS, IDS, MAX, MIN, NAMES, indexOfId, isFlag } from "./params.mjs";
+import { asBool } from "./args.mjs";
 import { authorTable, bold, bytes, cyan, dim, error, green, info, magenta, parameterTable, relative, scriptTable, table, warn, yellow } from "./format.mjs";
 import { clearSession, configDir, loadSettings, rememberRecent, saveSession, saveSettings, toggleFavorite, updateSettings } from "./store.mjs";
 import { synchronizeSettings } from "./settings-sync.mjs";
@@ -32,7 +33,8 @@ async function catalog(flags = {}) {
   const progress = flags.json || flags.quiet ? null : (done, total) => {
     if (done === total || done % 5 === 0) process.stderr.write(`\r${dim(`Загружаю авторов ${done}/${total}…`)}`);
   };
-  const data = await loadCatalog({ registry: config.registry, api: config.api, onProgress: progress });
+  // The static snapshot is one request; the API path is the fallback when it is stale or missing.
+  const data = await loadStaticCatalog(config.catalog) || await loadCatalog({ registry: config.registry, api: config.api, onProgress: progress });
   if (progress) process.stderr.write("\r\u001b[K");
   try {
     mkdirSync(configDir(), { recursive: true });
@@ -116,6 +118,7 @@ export async function list(flags) {
     scripts = scripts.filter(script => script.author_username.toLowerCase() === handle);
   }
   if (flags.search) scripts = search(scripts, flags.search, flags.scope || "all");
+  scripts = filterScripts(scripts, { period: flags.period, withMap: asBool(flags["with-map"]) });
   scripts = sortScripts(scripts, flags.sort || "new");
   const limit = Number(flags.limit || 20);
   const shown = scripts.slice(0, limit);
@@ -197,11 +200,30 @@ export async function author(value, flags) {
   const handle = String(value).replace(/^@/, "").toLowerCase();
   const found = data.authors.find(item => item.username.toLowerCase() === handle || item.uuid === handle);
   if (!found) throw new Error(`Автор не найден: ${value}`);
-  const scripts = sortScripts(data.scripts.filter(script => script.author_uuid === found.uuid), "new");
-  if (flags.json) return emit(true, { ...found, scripts });
+  const all = data.scripts.filter(script => script.author_uuid === found.uuid);
+  const query = flags.search || flags.query || "";
+  const scripts = sortScripts(query ? search(all, query, "all") : all, flags.sort || "new");
+  if (flags.json) return emit(true, { ...found, total: all.length, scripts });
   out(`${bold(found.name)} ${cyan(`@${found.username}`)}\n${dim(found.uuid)}\n`);
   out(scriptTable(scripts.slice(0, Number(flags.limit || 20))));
-  info(dim(`${scripts.length} скриптов`));
+  info(dim(query ? `${scripts.length} из ${all.length} скриптов` : `${scripts.length} скриптов`));
+  return 0;
+}
+
+/** Favorites that changed since they were last checked; --mark-seen clears the list. */
+export async function updates(flags) {
+  const config = settings();
+  const data = await catalog({ ...flags, refresh: flags.refresh ?? true });
+  const result = favoriteUpdates(data.scripts, config.favorites, config.favoriteSeen || {});
+  let seen = result.seen;
+  if (asBool(flags["mark-seen"])) for (const script of result.updated) seen = { ...seen, [script.uuid]: changedAt(script) };
+  updateSettings({ favoriteSeen: seen });
+  if (flags.json) return emit(true, { total: result.updated.length, scripts: result.updated });
+  if (!config.favorites.length) { info(dim("Избранное пусто. Добавьте: script-library favorite <uuid>")); return 0; }
+  if (!result.updated.length) { out(green("Обновлений в избранном нет.")); return 0; }
+  out(`${bold("Обновились скрипты из избранного")}: ${result.updated.length}`);
+  out(scriptTable(result.updated));
+  if (!asBool(flags["mark-seen"])) info(dim("Отметить просмотренными: script-library updates --mark-seen"));
   return 0;
 }
 

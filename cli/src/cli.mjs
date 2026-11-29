@@ -5,7 +5,7 @@ import * as commands from "./commands.mjs";
 import { bold, cyan, dim, error, green, magenta, table, yellow } from "./format.mjs";
 import { configDir } from "./store.mjs";
 
-export const VERSION = "1.0.0";
+export const VERSION = "1.8.0";
 
 const HELP = `${bold("Script Library")} — каталог скриптов Null’s Brawl из терминала.
 
@@ -15,9 +15,10 @@ ${bold("Использование")}
 
 ${bold("Каталог")}
   list [--search q] [--author @x] [--sort new|old|updated|az|za] [--limit 20]
+       [--period 7|30|90] [--with-map]  изменённые за N дней, только с картой
   search <текст> [--scope all|title|author|description|uuid]
   authors                              список авторов
-  author <@handle|uuid>                скрипты автора
+  author <@handle|uuid> [запрос]       скрипты автора, поиск по ним
   show <uuid|ссылка>                   карточка скрипта
   recent                               недавно открытые
 
@@ -29,6 +30,7 @@ ${bold("Аккаунт")}
   mine                                 свои скрипты
   favorites                            избранное
   favorite <uuid>                      добавить или убрать из избранного
+  updates [--mark-seen]                какие избранные скрипты обновились
 
 ${bold("Код")}
   code <uuid> [--out файл]             показать или сохранить код
@@ -65,7 +67,8 @@ const COMMANDS = {
   ls: flags => commands.list(flags),
   search: (flags, positionals) => commands.searchCommand(positionals.join(" "), flags),
   authors: flags => commands.authors(flags),
-  author: (flags, positionals) => commands.author(positionals[0], flags),
+  author: (flags, positionals) => commands.author(positionals[0], { ...flags, query: positionals.slice(1).join(" ") }),
+  updates: flags => commands.updates(flags),
   show: (flags, positionals) => commands.show(positionals[0], flags),
   code: (flags, positionals) => commands.code(positionals[0], flags),
   download: (flags, positionals) => commands.download(positionals[0], flags),

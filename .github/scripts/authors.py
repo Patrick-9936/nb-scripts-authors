@@ -92,6 +92,23 @@ def write_registry(entries: list[str]) -> None:
     REGISTRY.write_text(format_registry(entries), encoding="utf-8")
 
 
+OVERRIDES = ROOT / "authors-overrides.json"
+
+
+def update_overrides(include: set[str] = frozenset(), exclude: set[str] = frozenset()) -> None:
+    """Records a manual edit so the scheduled sync (sync_authors.py) keeps it."""
+    try:
+        value = json.loads(OVERRIDES.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        value = {}
+    keep = {str(item).lower() for item in value.get("include") or []}
+    drop = {str(item).lower() for item in value.get("exclude") or []}
+    keep = (keep - set(exclude)) | set(include)
+    drop = (drop - set(include)) | set(exclude)
+    value["include"], value["exclude"] = sorted(keep), sorted(drop)
+    OVERRIDES.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
 def normalize(value: str) -> tuple[str, str]:
     """Return (kind, value) where kind is 'handle' or 'uuid'."""
     text = (value or "").strip()
@@ -212,6 +229,7 @@ def command_add(value: str) -> int:
             return 0
     entries.append(url)
     write_registry(entries)
+    update_overrides(include={target, profile["uuid"], profile["username"].lower()})
     print(f"Добавлен {url} ({profile['name']} / @{profile['username']}), всего {len(entries)}")
     return 0
 
@@ -221,6 +239,15 @@ def command_remove(target: str) -> int:
     index = locate(entries, target)
     removed = entries.pop(index)
     write_registry(entries)
+    keys = set()
+    try:
+        kind, value = normalize(removed)
+        keys.add(value)
+        profile = resolve(kind, value)
+        keys.update({profile["uuid"], profile["username"].lower()})
+    except RegistryError:
+        pass
+    update_overrides(exclude=keys)
     print(f"Удалён {removed}, осталось {len(entries)}")
     return 0
 
@@ -243,6 +270,7 @@ def command_edit(target: str, replacement: str) -> int:
     previous = entries[index]
     entries[index] = url
     write_registry(entries)
+    update_overrides(include={value, profile["uuid"], profile["username"].lower()})
     print(f"Заменён {previous} -> {url} ({profile['name']} / @{profile['username']})")
     return 0
 

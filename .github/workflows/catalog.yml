@@ -1,0 +1,62 @@
+name: Catalog
+
+# Builds the public catalog every client reads first and publishes it to the
+# `catalog` branch (one commit, force-pushed, so history does not grow):
+#   https://raw.githubusercontent.com/Patrick-9936/nb-scripts-authors/catalog/catalog.json
+#   https://raw.githubusercontent.com/Patrick-9936/nb-scripts-authors/catalog/parameters.json
+# It replaces the catalog the VPS used to assemble on request, and keeps the
+# library browsable even while the login proxy is down.
+on:
+  schedule:
+    - cron: '*/20 * * * *'
+  push:
+    branches: ['android-script-library']
+    paths: ['list.txt', '.github/scripts/catalog.py', '.github/workflows/catalog.yml']
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: catalog
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: android-script-library
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build catalog
+        run: python3 .github/scripts/catalog.py "$RUNNER_TEMP/catalog"
+      - name: Publish to the catalog branch
+        working-directory: ${{ runner.temp }}/catalog
+        env:
+          REMOTE: https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git
+        run: |
+          set -euo pipefail
+          {
+            echo "# Каталог Script Library"
+            echo
+            echo "Собирается автоматически workflow «Catalog» из list.txt. Не редактируйте вручную."
+          } > README.md
+          git init -q -b catalog
+          git config user.name "script-library-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add catalog.json parameters.json README.md
+          git commit -q -m "Catalog $(python3 -c 'import json;print(json.load(open("catalog.json"))["refreshed_at"])')"
+          git push -q --force "$REMOTE" catalog
+      - name: Summary
+        working-directory: ${{ runner.temp }}/catalog
+        run: |
+          python3 - >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json
+          c = json.load(open("catalog.json"))
+          print(f"### Каталог\n\n{len(c['authors'])} авторов из {c['listed']}, {len(c['scripts'])} скриптов, {c['refreshed_at']}")
+          PY

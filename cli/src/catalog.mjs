@@ -91,6 +91,55 @@ export async function loadCatalog({ registry, api, concurrency = 10, onProgress 
   return { authors, scripts, failed, listed: names.length, refreshed_at: new Date().toISOString() };
 }
 
+/**
+ * The prebuilt catalog the "Catalog" workflow publishes every 20 minutes.
+ * Returns null when it is missing, malformed or older than maxAgeHours, so the
+ * caller can fall back to loading every author from the API.
+ */
+export async function loadStaticCatalog(url, { maxAgeHours = 3, now = Date.now(), fetcher = fetch } = {}) {
+  if (!url) return null;
+  try {
+    const response = await fetcher(`${url}?t=${Math.floor(now / 60000)}`, { headers: { "user-agent": "script-library-cli" }, signal: AbortSignal.timeout(15000) });
+    if (!response.ok) return null;
+    const data = await response.json();
+    if (!Array.isArray(data.authors) || !Array.isArray(data.scripts) || !data.authors.length) return null;
+    if (!(now - Date.parse(data.refreshed_at) < maxAgeHours * 3600000)) return null;
+    return { ...data, failed: [] };
+  } catch {
+    return null;
+  }
+}
+
+const time = value => { const parsed = Date.parse(value || ""); return Number.isFinite(parsed) ? parsed : 0; };
+/** Last change of a script: update, publication or creation, whichever is latest. */
+export const changedAt = script => Math.max(time(script.updated_at), time(script.published_at), time(script.created_at));
+
+/** Same filters as the site and the app: changed within N days, bound to a map. */
+export function filterScripts(scripts, { period = 0, withMap = false, now = Date.now() } = {}) {
+  const days = Number(period) || 0;
+  return scripts.filter(script => {
+    if (days > 0 && now - changedAt(script) > days * 86400000) return false;
+    if (withMap && !script.user_map_id && !script.user_map_internal_id) return false;
+    return true;
+  });
+}
+
+/**
+ * Favorites changed since they were last seen. A favorite with no recorded
+ * version becomes the baseline instead of being reported.
+ */
+export function favoriteUpdates(scripts, favorites, seen = {}) {
+  const next = { ...seen }, updated = [];
+  for (const script of scripts) {
+    if (!favorites.includes(script.uuid)) continue;
+    const changed = changedAt(script);
+    if (!(script.uuid in next)) { next[script.uuid] = changed; continue; }
+    if (changed > next[script.uuid]) updated.push(script);
+  }
+  updated.sort((a, b) => changedAt(b) - changedAt(a));
+  return { updated, seen: next };
+}
+
 /** Case-insensitive search across the fields the site searches. */
 export function search(scripts, query, scope = "all") {
   const needle = String(query || "").toLocaleLowerCase().trim();

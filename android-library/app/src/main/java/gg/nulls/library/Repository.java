@@ -27,17 +27,37 @@ final class Repository {
     void refresh(Progress progress)throws Exception{
         Localizer language=new Localizer(context);
         String account=api.authenticated()?api.identity().getString("uuid"):"";
-        List<String> handles=Core.handles(Api.authorList());
-        LinkedHashMap<String,JSONObject> nextScripts=new LinkedHashMap<>(),nextAuthors=new LinkedHashMap<>();int fail=0,n=0;
+        LinkedHashMap<String,JSONObject> nextScripts=new LinkedHashMap<>(),nextAuthors=new LinkedHashMap<>();int fail=0;
+        if(!loadSnapshot(nextAuthors,nextScripts)){
+        List<String> handles=Core.handles(Api.authorList());int n=0;
         ExecutorService pool=Executors.newFixedThreadPool(Math.min(10,Math.max(1,handles.size())));CompletionService<JSONObject> jobs=new ExecutorCompletionService<>(pool);
         try{for(String handle:handles)jobs.submit(()->{JSONObject author=Core.publicUser(api.request("GET","/users/@"+handle,null));Core.requireUuid(author.optString("uuid"));String id=author.getString("uuid");if(author.optString("username").isEmpty())author.put("username",handle);JSONArray list=api.request("GET","/users/"+id+"/scripts",null).optJSONArray("scripts");if(list==null)throw new IOException("Нет списка скриптов");return new JSONObject().put("author",author).put("scripts",list);});
             for(int job=0;job<handles.size();job++){try{JSONObject result=jobs.take().get();JSONObject author=result.getJSONObject("author");String id=author.getString("uuid");nextAuthors.put(id,author);JSONArray list=result.getJSONArray("scripts");for(int i=0;i<list.length();i++){JSONObject s=Core.publicScript(list.getJSONObject(i));Core.requireUuid(s.optString("uuid"));if(s.optString("published_at").isEmpty())continue;s.put("author_uuid",id);if(s.optString("author_name").isEmpty())s.put("author_name",author.optString("name"));nextScripts.put(s.getString("uuid"),s);}}catch(ExecutionException e){Throwable cause=e.getCause();if(cause instanceof Api.Failure&&(((Api.Failure)cause).status==401||((Api.Failure)cause).status==429))throw (Api.Failure)cause;fail++;}progress.update(language.t("Авторы ")+(++n)+" / "+handles.size());}
         }finally{pool.shutdownNow();}
         if(!handles.isEmpty()&&nextAuthors.isEmpty())throw new IOException("Не удалось получить авторов. Проверьте соединение.");
+        }
         String current=api.authenticated()?api.identity().optString("uuid"):"";
         if(!account.equals(current))throw new IOException("Аккаунт изменился. Обновите библиотеку заново.");
         synchronized(this){for(String id:new ArrayList<>(code.keySet())){JSONObject old=scripts.get(id),next=nextScripts.get(id);if(next==null||old==null||!old.optString("updated_at").equals(next.optString("updated_at")))forgetCode(id);}scripts.clear();scripts.putAll(nextScripts);authors.clear();authors.putAll(nextAuthors);code.keySet().retainAll(nextScripts.keySet());codeBytes=code.values().stream().mapToInt(value->value.length()*2).sum();indexStatus="Код ещё не индексирован";refreshed=System.currentTimeMillis();writeCache();}
         progress.update(nextScripts.size()+language.t(" скриптов · ")+nextAuthors.size()+language.t(" авторов")+(fail>0?language.t(" · недоступно: ")+fail:""));
+    }
+    /** Fills the maps from the published catalog when it is fresh; false means "assemble from the API". */
+    static boolean loadSnapshot(Map<String,JSONObject> authors,Map<String,JSONObject> scripts){
+        try{
+            JSONObject root=new JSONObject(Api.staticCatalog());
+            long built=java.time.Instant.parse(root.getString("refreshed_at")).toEpochMilli();
+            if(System.currentTimeMillis()-built>Core.CATALOG_MAX_AGE_MS)return false;
+            return fillSnapshot(root,authors,scripts);
+        }catch(Exception error){return false;}
+    }
+    /** Separated from the download for tests. */
+    static boolean fillSnapshot(JSONObject root,Map<String,JSONObject> authors,Map<String,JSONObject> scripts)throws JSONException{
+        JSONArray list=root.getJSONArray("authors"),items=root.getJSONArray("scripts");
+        LinkedHashMap<String,JSONObject> a=new LinkedHashMap<>(),s=new LinkedHashMap<>();
+        for(int i=0;i<list.length();i++){JSONObject author=Core.publicUser(list.getJSONObject(i));if(!Core.isUuid(author.optString("uuid")))continue;a.put(author.getString("uuid"),author);}
+        for(int i=0;i<items.length();i++){JSONObject script=Core.publicScript(items.getJSONObject(i));String id=script.optString("uuid");if(!Core.isUuid(id)||script.optString("published_at").isEmpty()||!a.containsKey(script.optString("author_uuid")))continue;s.put(id,script);}
+        if(a.isEmpty())return false;
+        authors.putAll(a);scripts.putAll(s);return true;
     }
     List<JSONObject> own()throws Exception{JSONObject me=api.identity();if(me==null)throw new IOException("Требуется вход");JSONArray list=api.request("GET","/users/"+me.getString("uuid")+"/scripts",null).getJSONArray("scripts");List<JSONObject> result=new ArrayList<>();for(int i=0;i<list.length();i++){JSONObject s=Core.publicScript(list.getJSONObject(i));s.put("author_uuid",me.getString("uuid"));if(s.optString("author_name").isEmpty())s.put("author_name",me.optString("name"));result.add(s);}writeOwnCache(me.getString("uuid"),result);return result;}
     JSONArray parameters(String id)throws Exception{Core.requireUuid(id);JSONArray cached=parameterCache.get(id);if(cached!=null)return new JSONArray(cached.toString());JSONArray loaded=api.request("GET","/scripts/"+id+"/parameters",null).getJSONArray("parameters");parameterCache.put(id,new JSONArray(loaded.toString()));return loaded;}

@@ -16,18 +16,20 @@ final class Api {
     private volatile JSONObject me,cachedMe;private volatile long sessionRevision;
     private final Vault vault;
     Api(Vault v){vault=v;cachedMe=vault.readProfile();}
-    synchronized JSONObject identity(){return me;}
-    synchronized JSONObject visibleIdentity(){return me!=null?me:cachedMe;}
-    synchronized JSONObject cachedIdentity(){return cachedMe;}
-    synchronized boolean authenticated(){return me!=null;}
+    // Lock-free on purpose: the UI thread calls these on every render, while login/restore
+    // hold this object's monitor for the whole network round trip. Both fields are volatile.
+    JSONObject identity(){return me;}
+    JSONObject visibleIdentity(){JSONObject current=me;return current!=null?current:cachedMe;}
+    JSONObject cachedIdentity(){return cachedMe;}
+    boolean authenticated(){return me!=null;}
     private synchronized JSONObject rememberIdentity(JSONObject identity){me=identity;cachedMe=identity;vault.saveProfile(identity);return identity;}
     synchronized JSONObject login(String u,String p,boolean remember)throws Exception{
-        sessionRevision++;cookies.getCookieStore().removeAll();bearer="";me=null;username="";password="";
+        sessionRevision++;final long attempt=sessionRevision;cookies.getCookieStore().removeAll();bearer="";me=null;username="";password="";
         JSONObject r;
         try{r=raw("POST","/auth/login",new JSONObject().put("username",u).put("password",p));}
         catch(Failure e){if(e.status==401)throw new Failure(401,"Неверное имя пользователя или пароль.");throw e;}
         bearer=r.optString("token",r.optString("access_token",""));
-        try{JSONObject identity=Core.publicUser(raw("GET","/users/me",null));Core.requireUuid(identity.optString("uuid"));rememberIdentity(identity);username=u;password=p;if(remember)vault.save(u,p);else vault.clear();vault.saveProfile(identity);return me;}catch(Exception e){clear();throw e;}
+        try{JSONObject identity=Core.publicUser(raw("GET","/users/me",null));Core.requireUuid(identity.optString("uuid"));if(attempt!=sessionRevision)throw new Failure(409,"Вход отменён.");rememberIdentity(identity);username=u;password=p;if(remember)vault.save(u,p);else vault.clear();vault.saveProfile(identity);return me;}catch(Exception e){clear();throw e;}
     }
     synchronized JSONObject register(String name,String user,String pass,boolean remember)throws Exception{
         clear();sessionRevision++;JSONObject result=raw("POST","/auth/register",new JSONObject().put("name",name).put("username",user).put("password",pass));bearer=result.optString("token",result.optString("access_token",""));
@@ -42,10 +44,11 @@ final class Api {
     private JSONObject finishConnectSession(JSONObject result,boolean remember)throws Exception{
         bearer=result.optString("token",result.optString("access_token",bearer));JSONObject identity=Core.publicUser(raw("GET","/users/me",null));Core.requireUuid(identity.optString("uuid"));rememberIdentity(identity);username=me.optString("username");password="";if(remember){JSONArray stored=new JSONArray();for(HttpCookie cookie:cookies.getCookieStore().getCookies()){if(cookie.hasExpired())continue;stored.put(new JSONObject().put("name",cookie.getName()).put("value",cookie.getValue()).put("domain",cookie.getDomain()).put("path",cookie.getPath()==null?"/":cookie.getPath()).put("secure",cookie.getSecure()).put("httpOnly",cookie.isHttpOnly()));}vault.saveData(new JSONObject().put("session",true).put("bearer",bearer).put("cookies",stored).put("expires",System.currentTimeMillis()+604800000));vault.saveProfile(identity);}return me;
     }
-    synchronized boolean restore()throws Exception{JSONObject o=vault.read();if(o==null)return false;if(o.optBoolean("session")){if(o.optLong("expires")<=System.currentTimeMillis()){clear();return false;}cookies.getCookieStore().removeAll();bearer=o.optString("bearer");JSONArray stored=o.optJSONArray("cookies");if(stored!=null)for(int i=0;i<stored.length();i++){JSONObject item=stored.getJSONObject(i);HttpCookie cookie=new HttpCookie(item.getString("name"),item.getString("value"));String domain=item.optString("domain");if(!domain.equals("scripting.nulls.gg")&&!domain.equals(".scripting.nulls.gg")&&!domain.equals("nulls.gg")&&!domain.equals(".nulls.gg"))continue;cookie.setDomain(domain);cookie.setPath(item.optString("path","/"));cookie.setSecure(item.optBoolean("secure",true));cookie.setHttpOnly(item.optBoolean("httpOnly",true));cookies.getCookieStore().add(URI.create(Core.ORIGIN),cookie);}JSONObject identity=Core.publicUser(raw("GET","/users/me",null));Core.requireUuid(identity.optString("uuid"));rememberIdentity(identity);username=me.optString("username");password="";sessionRevision++;return true;}login(o.getString("user"),o.getString("password"),true);return true;}
-    synchronized void clear(){me=null;cachedMe=null;username="";password="";bearer="";cookies.getCookieStore().removeAll();vault.clear();}
+    synchronized boolean restore()throws Exception{JSONObject o=vault.read();if(o==null)return false;if(o.optBoolean("session")){if(o.optLong("expires")<=System.currentTimeMillis()){clear();return false;}cookies.getCookieStore().removeAll();bearer=o.optString("bearer");JSONArray stored=o.optJSONArray("cookies");if(stored!=null)for(int i=0;i<stored.length();i++){JSONObject item=stored.getJSONObject(i);HttpCookie cookie=new HttpCookie(item.getString("name"),item.getString("value"));String domain=item.optString("domain");if(!domain.equals("scripting.nulls.gg")&&!domain.equals(".scripting.nulls.gg")&&!domain.equals("nulls.gg")&&!domain.equals(".nulls.gg"))continue;cookie.setDomain(domain);cookie.setPath(item.optString("path","/"));cookie.setSecure(item.optBoolean("secure",true));cookie.setHttpOnly(item.optBoolean("httpOnly",true));cookies.getCookieStore().add(URI.create(Core.ORIGIN),cookie);}final long attempt=sessionRevision;JSONObject identity=Core.publicUser(raw("GET","/users/me",null));Core.requireUuid(identity.optString("uuid"));if(attempt!=sessionRevision)return false;rememberIdentity(identity);username=me.optString("username");password="";sessionRevision++;return true;}login(o.getString("user"),o.getString("password"),true);return true;}
+    /** Not synchronized: the UI may sign out while a background login is still waiting on the network. */
+    void clear(){sessionRevision++;me=null;cachedMe=null;username="";password="";bearer="";cookies.getCookieStore().removeAll();vault.clear();}
     synchronized void logout(){try{raw("POST","/auth/logout",null);}catch(Exception ignored){}clear();}
-    synchronized List<HttpCookie> webCookies(){return new ArrayList<>(cookies.getCookieStore().getCookies());}
+    List<HttpCookie> webCookies(){return new ArrayList<>(cookies.getCookieStore().getCookies());}
     JSONObject request(String method,String path,JSONObject body)throws Exception{
         long revision=sessionRevision;try{return raw(method,path,body);}catch(Failure e){
             if(e.status!=401)throw e;
@@ -126,7 +129,8 @@ final class Api {
                 if(attempt>=ATTEMPTS||!retryable(error.status))throw error;
                 pause=backoff(pause,attempt,error.retryAfter);
             }catch(java.net.SocketTimeoutException|java.net.ConnectException|java.net.NoRouteToHostException error){
-                if(attempt>=ATTEMPTS)throw error;
+                // A dropped connection rarely recovers within seconds; one retry, then report it.
+                if(attempt>=2||!Net.online())throw error;
                 pause=backoff(pause,attempt,0);
             }
         }
@@ -142,7 +146,8 @@ final class Api {
     }
     private JSONObject rawOnce(String method,String path,JSONObject body)throws Exception{
         if(!path.startsWith("/")||path.contains("..")||path.contains("?token"))throw new IllegalArgumentException("Некорректный путь API");
-        URI uri=URI.create(Core.API+path);HttpURLConnection c=(HttpURLConnection)uri.toURL().openConnection();c.setConnectTimeout(15000);c.setReadTimeout(20000);c.setInstanceFollowRedirects(false);c.setRequestMethod(method);c.setRequestProperty("Accept","application/json");
+        Net.require();
+        URI uri=URI.create(Core.API+path);HttpURLConnection c=(HttpURLConnection)uri.toURL().openConnection();c.setConnectTimeout(8000);c.setReadTimeout(20000);c.setInstanceFollowRedirects(false);c.setRequestMethod(method);c.setRequestProperty("Accept","application/json");
         for(Map.Entry<String,List<String>> entry:cookies.get(uri,Collections.emptyMap()).entrySet())c.setRequestProperty(entry.getKey(),String.join("; ",entry.getValue()));
         if(!bearer.isEmpty())c.setRequestProperty("Authorization","Bearer "+bearer);
         try{if(body!=null||method.equals("POST")||method.equals("PUT")||method.equals("DELETE")){c.setRequestProperty("Content-Type","application/json");if(body!=null){byte[] data=body.toString().getBytes(StandardCharsets.UTF_8);c.setDoOutput(true);c.setFixedLengthStreamingMode(data.length);try(OutputStream out=c.getOutputStream()){out.write(data);}}}
@@ -156,17 +161,25 @@ final class Api {
         }finally{c.disconnect();}
     }
     static String read(InputStream stream,int limit)throws IOException{if(stream==null)return "";try(InputStream in=stream;ByteArrayOutputStream out=new ByteArrayOutputStream()){byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1){if(out.size()+n>limit)throw new IOException("Файл превышает допустимый размер");out.write(b,0,n);}return out.toString(StandardCharsets.UTF_8.name());}}
+    /** The prebuilt public catalog: one request instead of two per author. */
+    static String staticCatalog()throws IOException{
+        Net.require();
+        HttpURLConnection c=(HttpURLConnection)new URL(Core.CATALOG+"?t="+(System.currentTimeMillis()/60000)).openConnection();
+        try{c.setUseCaches(false);c.setConnectTimeout(8000);c.setReadTimeout(15000);int status=c.getResponseCode();if(status!=200)throw new IOException("Каталог временно недоступен");return read(c.getInputStream(),4*1024*1024);}
+        finally{c.disconnect();}
+    }
     static String authorList()throws IOException{
         IOException last=null;
         for(int attempt=1;attempt<=ATTEMPTS;attempt++){
+            Net.require();
             HttpURLConnection c=(HttpURLConnection)new URL(Core.AUTHORS+"?refresh="+System.currentTimeMillis()).openConnection();
             try{
-                c.setUseCaches(false);c.setRequestProperty("Cache-Control","no-cache");c.setRequestProperty("Pragma","no-cache");c.setConnectTimeout(15000);c.setReadTimeout(15000);
+                c.setUseCaches(false);c.setRequestProperty("Cache-Control","no-cache");c.setRequestProperty("Pragma","no-cache");c.setConnectTimeout(8000);c.setReadTimeout(15000);
                 int status=c.getResponseCode();
                 if(status==200)return read(c.getInputStream(),256*1024);
                 last=new IOException(status==429?"Слишком много запросов. Повторите позже.":"Список авторов временно недоступен");
                 if(!retryable(status))throw last;
-            }catch(java.net.SocketTimeoutException|java.net.ConnectException error){last=new IOException("Список авторов временно недоступен",error);}
+            }catch(java.net.SocketTimeoutException|java.net.ConnectException error){last=new IOException("Список авторов временно недоступен",error);if(attempt>=2||!Net.online())throw last;}
             finally{c.disconnect();}
             if(attempt<ATTEMPTS)backoff(0,attempt,0);
         }
