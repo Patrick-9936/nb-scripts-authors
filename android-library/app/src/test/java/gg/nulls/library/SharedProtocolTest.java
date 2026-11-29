@@ -21,6 +21,21 @@ public class SharedProtocolTest {
         byte[] bytes=value.toByteArray();if(bytes.length>1&&bytes[0]==0)bytes=Arrays.copyOfRange(bytes,1,bytes.length);
         return new JSONObject(new String(bytes,StandardCharsets.UTF_8));
     }
+    /** Structural equality; Android's org.json has no JSONObject.similar(). */
+    private static boolean same(Object a,Object b)throws JSONException{
+        if(a instanceof JSONObject&&b instanceof JSONObject){
+            JSONObject x=(JSONObject)a,y=(JSONObject)b;if(x.length()!=y.length())return false;
+            for(Iterator<String> keys=x.keys();keys.hasNext();){String key=keys.next();if(!y.has(key)||!same(x.get(key),y.get(key)))return false;}
+            return true;
+        }
+        if(a instanceof JSONArray&&b instanceof JSONArray){
+            JSONArray x=(JSONArray)a,y=(JSONArray)b;if(x.length()!=y.length())return false;
+            for(int i=0;i<x.length();i++)if(!same(x.get(i),y.get(i)))return false;
+            return true;
+        }
+        if(a instanceof Number&&b instanceof Number)return ((Number)a).longValue()==((Number)b).longValue()&&((Number)a).doubleValue()==((Number)b).doubleValue();
+        return a.equals(b);
+    }
     @Test public void parameterTablesMatchSharedProtocol()throws Exception{
         JSONObject battle=read("protocol.json").getJSONObject("battle");
         JSONArray ids=battle.getJSONArray("ids"),names=battle.getJSONArray("names");
@@ -39,7 +54,7 @@ public class SharedProtocolTest {
             String link=Core.link(item.getString("script"),item.getString("token"),ints(item.getJSONArray("values")),banned,item.isNull("map")?null:item.getString("map"));
             assertTrue(link.startsWith(protocol.getString("prefix"))&&link.endsWith(protocol.getString("suffix")));
             JSONObject expected=item.getJSONObject("payload"),actual=decode(link,protocol.getString("alphabet"),protocol.getString("prefix"));
-            assertTrue(item.getString("name"),actual.similar(expected));
+            assertTrue(item.getString("name")+": "+actual+" != "+expected,same(actual,expected));
         }
     }
     @Test public void invalidValuesAreRejected()throws Exception{
