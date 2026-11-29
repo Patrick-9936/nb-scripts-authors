@@ -20,6 +20,7 @@ the API itself cannot be reached, so clients fetch it on demand.
 from __future__ import annotations
 
 import json
+import urllib.request
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -30,21 +31,26 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import authors as registry  # noqa: E402
 
 SCHEMA = 2
+PUBLISHED = "https://raw.githubusercontent.com/Patrick-9936/nb-scripts-authors/catalog/"
+WORKERS = 3
+failures: dict[str, int] = {}
 SCRIPT_FIELDS = ("name", "description", "user_map_id", "user_map_internal_id", "created_at", "updated_at", "published_at")
 
 
-def get(path: str, attempts: int = 4):
-    """GET with retries on 429/5xx. Returns (status, payload)."""
-    wait = 1.0
+def get(path: str, attempts: int = 5):
+    """GET with retries on 403/429/5xx (the API throttles runner IPs). Returns (status, payload)."""
+    wait = 2.0
     for attempt in range(1, attempts + 1):
         try:
             status, payload = registry.fetch(path)
         except registry.RegistryError:
             status, payload = 503, {}
-        if status not in (429, 500, 502, 503, 504) or attempt == attempts:
+        if status not in (403, 429, 500, 502, 503, 504) or attempt == attempts:
+            if status != 200:
+                failures[str(status)] = failures.get(str(status), 0) + 1
             return status, payload
         time.sleep(wait)
-        wait = min(wait * 2, 10)
+        wait = min(wait * 2, 20)
     return 503, {}
 
 
@@ -86,9 +92,47 @@ def load_parameters(script_id: str):
     return script_id, data["parameters"]
 
 
+def previous(name: str) -> dict:
+    """The currently published file, used for authors the API refused this run."""
+    try:
+        with urllib.request.urlopen(PUBLISHED + name, timeout=30) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except Exception:
+        return {}
+
+
+def keys_of(url: str) -> set[str]:
+    try:
+        return {registry.normalize(url)[1]}
+    except registry.RegistryError:
+        return set()
+
+
 def build(entries: list[str]) -> dict:
-    with ThreadPoolExecutor(max_workers=8) as pool:
+    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
         loaded = list(pool.map(load_author, entries))
+    # Second, slower pass for whatever the API throttled.
+    for index, result in enumerate(loaded):
+        if result is None:
+            time.sleep(3)
+            loaded[index] = load_author(entries[index])
+    old = previous("catalog.json")
+    old_authors = {a.get("uuid"): a for a in old.get("authors", []) if isinstance(a, dict)}
+    by_key = {}
+    for author in old_authors.values():
+        for key in (author.get("uuid"), str(author.get("username", "")).lower()):
+            if key:
+                by_key[key] = author
+    reused = 0
+    for index, result in enumerate(loaded):
+        if result is not None:
+            continue
+        author = next((by_key[key] for key in keys_of(entries[index]) if key in by_key), None)
+        if author:
+            loaded[index] = (author, [s for s in old.get("scripts", []) if s.get("author_uuid") == author.get("uuid")])
+            reused += 1
+    missing = sum(1 for result in loaded if result is None)
+    print(f"Авторы: загружено {len(entries) - reused - missing}, из прошлого каталога {reused}, недоступно {missing}; ошибки API: {failures or 'нет'}")
     authors, scripts, seen = [], [], set()
     for result in loaded:
         if not result:
@@ -101,8 +145,12 @@ def build(entries: list[str]) -> dict:
         scripts.extend(items)
     if entries and not authors:
         raise SystemExit("Не удалось загрузить ни одного автора — каталог не опубликован.")
-    with ThreadPoolExecutor(max_workers=8) as pool:
+    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
         parameters = {script_id: value for script_id, value in pool.map(load_parameters, [s["uuid"] for s in scripts]) if value is not None}
+    old_parameters = previous("parameters.json").get("parameters", {})
+    for script in scripts:
+        if script["uuid"] not in parameters and isinstance(old_parameters.get(script["uuid"]), list):
+            parameters[script["uuid"]] = old_parameters[script["uuid"]]
     return {
         "schema": SCHEMA,
         "authors": authors,
