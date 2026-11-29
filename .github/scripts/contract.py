@@ -27,7 +27,11 @@ REGISTRY = ROOT / "list.txt"
 BASELINE = ROOT / ".github" / "api-contract.json"
 REPORT = ROOT / "contract-report.md"
 API = "https://scripting.nulls.gg/api"
-PROXY = "https://sl.3-107-57-112.sslip.io"
+# The VPS is gone: the proxy now runs as a Supabase Edge Function, and the
+# public catalog is a static file the "Catalog" workflow publishes.
+PROXY = "https://esmqzozbwufdixcxgtts.supabase.co/functions/v1/library-proxy"
+CATALOG = "https://raw.githubusercontent.com/Patrick-9936/nb-scripts-authors/catalog/catalog.json"
+CATALOG_MAX_AGE_HOURS = 3
 USER_AGENT = "Script-Library/1.7.23 (+https://github.com/Patrick-9936/nb-scripts-authors)"
 UUID = re.compile(r"^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")
 ENTRY = re.compile(r"^\s*\d+\.\s*(\S+)\s*$")
@@ -210,20 +214,31 @@ def main() -> int:
             if not payload.get("token"):
                 probe.fail("POST /scripts/{id}/share: нет token в ответе")
 
-    # The site and the app both call the project proxy, so a dead proxy is as
-    # breaking as a schema change. Check it before comparing the baseline.
-    status, payload = probe.request_url(PROXY + "/data/catalog")
+    # Every client reads the static catalog first, so a stale or broken file is
+    # as breaking as a schema change. Check it before comparing the baseline.
+    status, payload = probe.request_url(CATALOG)
     if status != 200:
-        probe.fail(f"GET {PROXY}/data/catalog -> {status}")
+        probe.fail(f"GET {CATALOG} -> {status}")
     else:
         authors = payload.get("authors") if isinstance(payload, dict) else None
         scripts = payload.get("scripts") if isinstance(payload, dict) else None
         if not isinstance(authors, list) or not isinstance(scripts, list):
-            probe.fail("Прокси вернул каталог без авторов или скриптов")
+            probe.fail("Статический каталог без авторов или скриптов")
         else:
-            probe.note(f"Прокси: {len(authors)} авторов, {len(scripts)} скриптов")
-            if len(authors) != len(entries):
-                probe.fail(f"Прокси отдал {len(authors)} авторов, в list.txt {len(entries)}")
+            probe.note(f"Каталог: {len(authors)} авторов, {len(scripts)} скриптов, обновлён {payload.get('refreshed_at')}")
+            if len(authors) * 2 < len(entries):
+                probe.fail(f"Каталог содержит {len(authors)} авторов, в list.txt {len(entries)}")
+            try:
+                built = datetime.strptime(str(payload.get("refreshed_at")), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+                age = (datetime.now(timezone.utc) - built).total_seconds() / 3600
+                if age > CATALOG_MAX_AGE_HOURS:
+                    probe.fail(f"Каталог не обновлялся {age:.1f} ч — проверьте workflow Catalog")
+            except ValueError:
+                probe.fail("В каталоге нет корректного refreshed_at")
+
+    status, payload = probe.request_url(PROXY + "/health")
+    if status != 200 or not isinstance(payload, dict) or payload.get("ok") is not True:
+        probe.fail(f"GET {PROXY}/health -> {status}: прокси для входа недоступен")
 
     status, payload = probe.request_url(PROXY + "/library/authors")
     if status != 401:

@@ -65,10 +65,12 @@ export function saveSettings(value) {
 function defaults() {
   return {
     registry: "https://raw.githubusercontent.com/Patrick-9936/nb-scripts-authors/android-script-library/list.txt",
+    catalog: "https://raw.githubusercontent.com/Patrick-9936/nb-scripts-authors/catalog/catalog.json",
     api: "https://scripting.nulls.gg/api",
     downloadDir: join(homedir(), "Downloads", "script_library"),
     recent: [],
     favorites: [],
+    favoriteSeen: {},
     blockedAuthors: [],
     blockedScripts: [],
     battles: {},

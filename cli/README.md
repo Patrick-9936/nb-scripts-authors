@@ -43,7 +43,7 @@ node script-library.mjs list
 **Как глобальная команда.** Установите архив из релиза:
 
 ```bash
-npm install -g https://github.com/Patrick-9936/nb-scripts-authors/releases/latest/download/script-library-cli-1.0.0.tgz
+npm install -g https://github.com/Patrick-9936/nb-scripts-authors/releases/latest/download/script-library-cli.tgz
 script-library doctor
 ```
 

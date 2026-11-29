@@ -47,3 +47,31 @@ test("sorting is stable and covers every mode", () => {
   assert.equal(sortScripts(scripts, "za")[0].name, "Auto dodge");
   assert.equal(sortScripts(scripts, "unknown").length, 2);
 });
+
+import { changedAt, favoriteUpdates, filterScripts, loadStaticCatalog } from "../src/catalog.mjs";
+
+test("static catalog is used only when fresh and complete", async () => {
+  const now = Date.parse("2026-11-29T12:00:00Z");
+  const body = value => async () => new Response(JSON.stringify(value), { status: 200 });
+  const good = { authors: [{ uuid: "a" }], scripts: [], refreshed_at: "2026-11-29T11:00:00Z" };
+  assert.deepEqual((await loadStaticCatalog("https://x/catalog.json", { now, fetcher: body(good) })).authors, good.authors);
+  assert.equal(await loadStaticCatalog("https://x/catalog.json", { now, fetcher: body({ ...good, refreshed_at: "2026-11-28T00:00:00Z" }) }), null);
+  assert.equal(await loadStaticCatalog("https://x/catalog.json", { now, fetcher: body({ ...good, authors: [] }) }), null);
+  assert.equal(await loadStaticCatalog("https://x/catalog.json", { now, fetcher: async () => { throw new Error("offline"); } }), null);
+});
+
+test("period and map filters and favorite updates", () => {
+  const now = Date.parse("2026-11-29T12:00:00Z");
+  const scripts = [
+    { uuid: "a", updated_at: "2026-11-28T00:00:00Z", published_at: "2026-11-01T00:00:00Z" },
+    { uuid: "b", updated_at: "", published_at: "2026-06-01T00:00:00Z", user_map_id: "m" },
+  ];
+  assert.deepEqual(filterScripts(scripts, { period: 7, now }).map(s => s.uuid), ["a"]);
+  assert.deepEqual(filterScripts(scripts, { withMap: true, now }).map(s => s.uuid), ["b"]);
+  const first = favoriteUpdates(scripts, ["a", "b"], {});
+  assert.deepEqual(first.updated, []);
+  const changed = [{ ...scripts[0], updated_at: "2026-11-29T10:00:00Z" }, scripts[1]];
+  const second = favoriteUpdates(changed, ["a", "b"], first.seen);
+  assert.deepEqual(second.updated.map(s => s.uuid), ["a"]);
+  assert.ok(changedAt(changed[0]) > first.seen.a);
+});

@@ -1,0 +1,77 @@
+name: Sync authors
+
+# Keeps list.txt equal to the set of authors with confirmed scripting access:
+# reads GET /api/scripts with a service account, adds verified authors that
+# are missing and removes the ones whose access was revoked. Manual decisions
+# in authors-overrides.json always win. See .github/scripts/sync_authors.py.
+#
+# Required repository secrets: NULLS_USERNAME, NULLS_PASSWORD (a regular
+# Null's scripting account used only for reading).
+on:
+  schedule:
+    - cron: '41 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Только показать изменения, ничего не записывать'
+        type: boolean
+        default: false
+      force:
+        description: 'Разрешить удалить больше авторов, чем обычно (после проверки отчёта)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: manage-authors
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      changed: ${{ steps.commit.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: android-script-library
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Tests
+        run: python3 -m unittest discover -s .github/scripts -p 'test_*.py'
+      - name: Sync with the API
+        env:
+          NULLS_USERNAME: ${{ secrets.NULLS_USERNAME }}
+          NULLS_PASSWORD: ${{ secrets.NULLS_PASSWORD }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          args=(--report "$RUNNER_TEMP/report.md")
+          [ "${DRY_RUN:-false}" = "true" ] && args+=(--dry-run)
+          [ "${FORCE:-false}" = "true" ] && args+=(--force)
+          status=0
+          python3 .github/scripts/sync_authors.py "${args[@]}" || status=$?
+          { echo "### Синхронизация авторов"; echo; cat "$RUNNER_TEMP/report.md" 2>/dev/null || true; } >> "$GITHUB_STEP_SUMMARY"
+          exit $status
+      - name: Commit registry change
+        id: commit
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- list.txt; then echo "changed=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          git config user.name "script-library-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add list.txt
+          git commit -q -m "Sync authors with scripting access" -m "$(grep -E '^[+-] ' "$RUNNER_TEMP/report.md" || true)"
+          git push -q
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+  # Pushes made with GITHUB_TOKEN do not start other workflows, so rebuild here.
+  catalog:
+    needs: sync
+    if: needs.sync.outputs.changed == 'true'
+    uses: ./.github/workflows/catalog.yml
