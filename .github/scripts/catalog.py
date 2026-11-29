@@ -145,12 +145,24 @@ def build(entries: list[str]) -> dict:
         scripts.extend(items)
     if entries and not authors:
         raise SystemExit("Не удалось загрузить ни одного автора — каталог не опубликован.")
-    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        parameters = {script_id: value for script_id, value in pool.map(load_parameters, [s["uuid"] for s in scripts]) if value is not None}
+    # Parameters change only with the script, so unchanged scripts keep the
+    # published ones; this keeps each run to a handful of requests.
     old_parameters = previous("parameters.json").get("parameters", {})
+    old_versions = {item.get("uuid"): item.get("updated_at") for item in old.get("scripts", []) if isinstance(item, dict)}
+    parameters, stale = {}, []
     for script in scripts:
-        if script["uuid"] not in parameters and isinstance(old_parameters.get(script["uuid"]), list):
-            parameters[script["uuid"]] = old_parameters[script["uuid"]]
+        cached = old_parameters.get(script["uuid"])
+        if isinstance(cached, list) and old_versions.get(script["uuid"]) == script["updated_at"]:
+            parameters[script["uuid"]] = cached
+        else:
+            stale.append(script["uuid"])
+    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+        for script_id, value in pool.map(load_parameters, stale):
+            if value is not None:
+                parameters[script_id] = value
+            elif isinstance(old_parameters.get(script_id), list):
+                parameters[script_id] = old_parameters[script_id]
+    print(f"Параметры: из прошлого каталога {len(scripts) - len(stale)}, запрошено {len(stale)}")
     return {
         "schema": SCHEMA,
         "authors": authors,
