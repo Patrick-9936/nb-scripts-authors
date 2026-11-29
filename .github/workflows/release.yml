@@ -20,7 +20,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Существующий тег vX.Y.Z, для которого пересобрать релиз'
+        description: 'Тег vX.Y.Z. Если его ещё нет, он создаётся на выбранной ветке'
         required: true
         type: string
 
@@ -33,6 +33,9 @@ concurrency:
 
 env:
   TAG: ${{ inputs.tag || github.ref_name }}
+  # A manual run builds the commit it was started on and creates the tag there
+  # if it does not exist yet; a tag push builds the tagged commit.
+  SOURCE: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref_name }}
 
 jobs:
   prepare:
@@ -42,7 +45,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.TAG }}
+          ref: ${{ env.SOURCE }}
       - name: Tag, VERSION and every client agree
         id: version
         run: |
@@ -66,7 +69,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.TAG }}
+          ref: ${{ env.SOURCE }}
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -101,7 +104,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ env.TAG }}
+          ref: ${{ env.SOURCE }}
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -189,7 +192,7 @@ jobs:
             gh release upload "$TAG" $files --clobber --repo "$GITHUB_REPOSITORY"
             gh release edit "$TAG" --notes-file assets/notes/notes.md --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$TAG" $files --repo "$GITHUB_REPOSITORY" --verify-tag \
+            gh release create "$TAG" $files --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
               --title "Script Library $VERSION" --notes-file assets/notes/notes.md
           fi
       - name: Bridge for Windows builds 1.0.x
