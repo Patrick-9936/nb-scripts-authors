@@ -1,6 +1,6 @@
 {
   "name": "script-library-cli",
-  "version": "2.0.2",
+  "version": "2.0.3",
   "description": "Каталог скриптов Null’s Brawl из терминала: поиск, код, избранное и запуск боя. Windows, Linux и macOS.",
   "keywords": [
     "nulls",

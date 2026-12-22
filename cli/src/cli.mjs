@@ -5,7 +5,7 @@ import * as commands from "./commands.mjs";
 import { bold, cyan, dim, error, green, magenta, table, yellow } from "./format.mjs";
 import { configDir } from "./store.mjs";
 
-export const VERSION = "2.0.2";
+export const VERSION = "2.0.3";
 
 const HELP = `${bold("Script Library")} — каталог скриптов Null’s Brawl из терминала.
 
