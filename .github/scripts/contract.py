@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -36,6 +37,11 @@ USER_AGENT = "Script-Library/1.7.23 (+https://github.com/Patrick-9936/nb-scripts
 UUID = re.compile(r"^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")
 ENTRY = re.compile(r"^\s*\d+\.\s*(\S+)\s*$")
 TIMEOUT = 25
+# The public API throttles bursts. Space every request and retry 429 with a short
+# backoff instead of treating the rate limit as a broken contract.
+REQUEST_GAP = 0.75
+RETRY_BACKOFF = 2.0
+RETRY_ATTEMPTS = 4
 
 
 class Probe:
@@ -44,6 +50,7 @@ class Probe:
         self.unreachable: list[str] = []
         self.observed: dict[str, list[str]] = {}
         self.notes: list[str] = []
+        self.rate_limited = False
 
     def fail(self, message: str) -> None:
         self.problems.append(message)
@@ -80,19 +87,37 @@ class Probe:
             "user-agent": USER_AGENT,
         },
         )
-        try:
-            with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
-                payload = response.read().decode("utf-8", "replace")
-                return response.status, (json.loads(payload) if payload.strip() else {})
-        except urllib.error.HTTPError as error:
-            payload = error.read().decode("utf-8", "replace")
+        status, payload = 0, {}
+        for attempt in range(1, RETRY_ATTEMPTS + 1):
+            time.sleep(REQUEST_GAP)
             try:
-                parsed = json.loads(payload) if payload.strip() else {}
-            except json.JSONDecodeError:
-                parsed = {"error": payload[:200]}
-            return error.code, parsed
-        except (urllib.error.URLError, TimeoutError) as error:
-            return 0, {"error": str(error)}
+                with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+                    text = response.read().decode("utf-8", "replace")
+                    return response.status, (json.loads(text) if text.strip() else {})
+            except urllib.error.HTTPError as error:
+                text = error.read().decode("utf-8", "replace")
+                try:
+                    payload = json.loads(text) if text.strip() else {}
+                except json.JSONDecodeError:
+                    payload = {"error": text[:200]}
+                status = error.code
+                if status == 429:
+                    self.rate_limited = True
+                if status not in {429, 500, 502, 503, 504} or attempt == RETRY_ATTEMPTS:
+                    return status, payload
+                retry_after = error.headers.get("retry-after") if error.headers else None
+                try:
+                    wait = float(retry_after) if retry_after else 0.0
+                except (TypeError, ValueError):
+                    wait = 0.0
+                time.sleep(min(max(wait, RETRY_BACKOFF * attempt), 15.0))
+            except (urllib.error.URLError, TimeoutError) as error:
+                payload = {"error": str(error)}
+                status = 0
+                if attempt == RETRY_ATTEMPTS:
+                    return status, payload
+                time.sleep(RETRY_BACKOFF * attempt)
+        return status, payload
 
     def shape(self, label: str, payload, sample=None) -> None:
         """Record the top-level field names of a response."""
@@ -166,6 +191,9 @@ def main() -> int:
     script_id = None
     for url, uuid in resolved:
         status, payload = probe.request(f"/users/{uuid}/scripts")
+        if status == 429:
+            # Throttling is not a schema change; the retry already paced the burst.
+            continue
         if status != 200 or not isinstance(payload.get("scripts"), list):
             probe.fail(f"GET /users/{{id}}/scripts -> {status}")
             continue
@@ -183,10 +211,15 @@ def main() -> int:
             break
 
     if not script_id:
-        probe.fail("Не найден ни один опубликованный скрипт для проверки")
+        if probe.rate_limited:
+            probe.note("Не удалось выбрать опубликованный скрипт: API ограничил запросы (429).")
+        else:
+            probe.fail("Не найден ни один опубликованный скрипт для проверки")
     else:
         status, payload = probe.request(f"/scripts/{script_id}")
-        if status != 200:
+        if status == 429:
+            probe.note("GET /scripts/{id}: пропущено из-за лимита запросов (429).")
+        elif status != 200:
             probe.fail(f"GET /scripts/{{id}} -> {status} {payload.get('error', '')}")
         else:
             probe.shape("GET /scripts/{id}", payload)
@@ -194,7 +227,9 @@ def main() -> int:
                 probe.fail("GET /scripts/{id}: в ответе нет script_id/uuid")
 
         status, payload = probe.request(f"/scripts/{script_id}/parameters")
-        if status != 200 or not isinstance(payload.get("parameters"), list):
+        if status == 429:
+            probe.note("GET /scripts/{id}/parameters: пропущено из-за лимита запросов (429).")
+        elif status != 200 or not isinstance(payload.get("parameters"), list):
             probe.fail(f"GET /scripts/{{id}}/parameters -> {status}")
         else:
             probe.shape("GET /scripts/{id}/parameters", payload)
@@ -207,7 +242,9 @@ def main() -> int:
                     probe.fail(f"Параметров боя меньше 32: {len(parameters)}")
 
         status, payload = probe.request(f"/scripts/{script_id}/share", "POST", {})
-        if status != 200:
+        if status == 429:
+            probe.note("POST /scripts/{id}/share: пропущено из-за лимита запросов (429).")
+        elif status != 200:
             probe.fail(f"POST /scripts/{{id}}/share -> {status} {payload.get('error', '')}")
         else:
             probe.shape("POST /scripts/{id}/share", payload)
