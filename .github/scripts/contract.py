@@ -32,7 +32,8 @@ API = "https://scripting.nulls.gg/api"
 # public catalog is a static file the "Catalog" workflow publishes.
 PROXY = "https://esmqzozbwufdixcxgtts.supabase.co/functions/v1/library-proxy"
 CATALOG = "https://raw.githubusercontent.com/Patrick-9936/nb-scripts-authors/catalog/catalog.json"
-CATALOG_MAX_AGE_HOURS = 3
+CATALOG_MAX_AGE_HOURS = 6
+CATALOG_NOTE_AGE_HOURS = 3
 USER_AGENT = "Script-Library/1.7.23 (+https://github.com/Patrick-9936/nb-scripts-authors)"
 UUID = re.compile(r"^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")
 ENTRY = re.compile(r"^\s*\d+\.\s*(\S+)\s*$")
@@ -188,7 +189,9 @@ def main() -> int:
     elif len(resolved) < len(entries) * 0.8:
         probe.fail(f"Ответили только {len(resolved)} из {len(entries)} авторов")
 
-    script_id = None
+    # A script without published_at is irrelevant, and a utility script may legitimately
+    # have no battle parameters, so collect a few candidates and probe them in order.
+    candidates: list[str] = []
     for url, uuid in resolved:
         status, payload = probe.request(f"/users/{uuid}/scripts")
         if status == 429:
@@ -204,17 +207,37 @@ def main() -> int:
         for item in scripts:
             if isinstance(item, dict) and item.get("published_at"):
                 candidate = str(item.get("script_id") or item.get("uuid") or "")
-                if UUID.match(candidate):
-                    script_id = candidate
-                    break
-        if script_id:
+                if UUID.match(candidate) and candidate not in candidates:
+                    candidates.append(candidate)
+        if len(candidates) >= 8:
             break
+
+    script_id = None
+    for candidate in candidates:
+        status, payload = probe.request(f"/scripts/{candidate}/parameters")
+        if status == 429:
+            probe.note("GET /scripts/{id}/parameters: пропущено из-за лимита запросов (429).")
+            continue
+        if status != 200 or not isinstance(payload.get("parameters"), list):
+            probe.fail(f"GET /scripts/{{id}}/parameters -> {status}")
+            continue
+        parameters = payload["parameters"]
+        if not parameters or not isinstance(parameters[0], dict):
+            continue  # no battle parameters: check the next published script
+        probe.shape("GET /scripts/{id}/parameters", payload)
+        probe.observed["GET /scripts/{id}/parameters []"] = sorted(parameters[0].keys())
+        if len(parameters) < 32:
+            probe.fail(f"Параметров боя меньше 32: {len(parameters)}")
+        script_id = candidate
+        break
 
     if not script_id:
         if probe.rate_limited:
             probe.note("Не удалось выбрать опубликованный скрипт: API ограничил запросы (429).")
-        else:
+        elif not candidates:
             probe.fail("Не найден ни один опубликованный скрипт для проверки")
+        else:
+            probe.fail("GET /scripts/{id}/parameters: ни у одного скрипта нет параметров боя")
     else:
         status, payload = probe.request(f"/scripts/{script_id}")
         if status == 429:
@@ -225,21 +248,6 @@ def main() -> int:
             probe.shape("GET /scripts/{id}", payload)
             if not (payload.get("script_id") or payload.get("uuid")):
                 probe.fail("GET /scripts/{id}: в ответе нет script_id/uuid")
-
-        status, payload = probe.request(f"/scripts/{script_id}/parameters")
-        if status == 429:
-            probe.note("GET /scripts/{id}/parameters: пропущено из-за лимита запросов (429).")
-        elif status != 200 or not isinstance(payload.get("parameters"), list):
-            probe.fail(f"GET /scripts/{{id}}/parameters -> {status}")
-        else:
-            probe.shape("GET /scripts/{id}/parameters", payload)
-            parameters = payload["parameters"]
-            if not parameters or not isinstance(parameters[0], dict):
-                probe.fail("GET /scripts/{id}/parameters: пустой список параметров")
-            else:
-                probe.observed["GET /scripts/{id}/parameters []"] = sorted(parameters[0].keys())
-                if len(parameters) < 32:
-                    probe.fail(f"Параметров боя меньше 32: {len(parameters)}")
 
         status, payload = probe.request(f"/scripts/{script_id}/share", "POST", {})
         if status == 429:
@@ -270,6 +278,8 @@ def main() -> int:
                 age = (datetime.now(timezone.utc) - built).total_seconds() / 3600
                 if age > CATALOG_MAX_AGE_HOURS:
                     probe.fail(f"Каталог не обновлялся {age:.1f} ч — проверьте workflow Catalog")
+                elif age > CATALOG_NOTE_AGE_HOURS:
+                    probe.note(f"Каталог обновлялся {age:.1f} ч назад: планировщик GitHub задерживает запуск Catalog.")
             except ValueError:
                 probe.fail("В каталоге нет корректного refreshed_at")
 
