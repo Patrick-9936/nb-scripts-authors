@@ -8,6 +8,7 @@ import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.RadialGradient;
 import android.graphics.Shader;
+import android.os.Build;
 import android.view.View;
 import android.view.animation.LinearInterpolator;
 
@@ -25,9 +26,12 @@ final class LiquidBackdrop extends View {
     }
     @Override protected void onAttachedToWindow(){
         super.onAttachedToWindow();
+        if(android.os.Build.VERSION.SDK_INT>=31){
+            try{setRenderEffect(android.graphics.RenderEffect.createBlurEffect(42f,42f,Shader.TileMode.CLAMP));}catch(Throwable ignored){}
+        }
         if(animated&&ValueAnimator.areAnimatorsEnabled()){
-            motion=ValueAnimator.ofFloat(0f,1f);motion.setDuration(16000);motion.setRepeatCount(ValueAnimator.INFINITE);motion.setInterpolator(new LinearInterpolator());
-            motion.addUpdateListener(value->{phase=(float)value.getAnimatedValue();invalidate();});motion.start();
+            motion=ValueAnimator.ofFloat(0f,1f);motion.setDuration(26000);motion.setRepeatCount(ValueAnimator.INFINITE);motion.setInterpolator(new LinearInterpolator());
+            motion.addUpdateListener(value->{float next=(float)value.getAnimatedValue();if(Math.abs(next-phase)>=0.004f||next<phase){phase=next;invalidate();}});motion.start();
         }
     }
     @Override protected void onDetachedFromWindow(){if(motion!=null)motion.cancel();super.onDetachedFromWindow();}
