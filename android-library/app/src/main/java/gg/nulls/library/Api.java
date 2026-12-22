@@ -115,10 +115,12 @@ final class Api {
         if(!expectedAccount.equals(identity.optString("uuid"))){clear();throw new Failure(409,"Аккаунт изменён.");}me=identity;
         rememberIdentity(identity);
     }
-    void telemetry(String client)throws Exception{
-        String cookieHeader="",token;synchronized(this){Map<String,List<String>> values=cookies.get(URI.create(Core.API+"/users/me"),Collections.emptyMap());for(Map.Entry<String,List<String>> value:values.entrySet())if(value.getKey().equalsIgnoreCase("Cookie"))cookieHeader=String.join("; ",value.getValue());token=bearer;}
-        HttpURLConnection connection=(HttpURLConnection)new URL("https://esmqzozbwufdixcxgtts.supabase.co/functions/v1/settings-sync").openConnection();connection.setConnectTimeout(5000);connection.setReadTimeout(10000);connection.setInstanceFollowRedirects(false);connection.setRequestMethod("POST");connection.setRequestProperty("Content-Type","application/json");connection.setRequestProperty("x-nulls-cookie",cookieHeader);connection.setRequestProperty("x-nulls-bearer",token);connection.setDoOutput(true);
-        try{byte[] data=new JSONObject().put("op","telemetry").put("platform","android").put("client_id",client).put("version",BuildConfig.VERSION_NAME).toString().getBytes(StandardCharsets.UTF_8);connection.setFixedLengthStreamingMode(data.length);try(OutputStream out=connection.getOutputStream()){out.write(data);}if(connection.getResponseCode()!=200)throw new IOException("usage");try(InputStream in=connection.getInputStream()){read(in,4096);}}finally{connection.disconnect();}
+    void telemetry(String client,String accountHash)throws Exception{
+        // Usage counters are anonymous: never send the account session (cookies or bearer)
+        // to the statistics backend. accountHash is sha256("script-library-usage:"+uuid)
+        // computed on the device, so the server can count unique accounts without a token.
+        HttpURLConnection connection=(HttpURLConnection)new URL("https://esmqzozbwufdixcxgtts.supabase.co/functions/v1/settings-sync").openConnection();connection.setConnectTimeout(5000);connection.setReadTimeout(10000);connection.setInstanceFollowRedirects(false);connection.setRequestMethod("POST");connection.setRequestProperty("Content-Type","application/json");connection.setDoOutput(true);
+        try{JSONObject payload=new JSONObject().put("op","telemetry").put("platform","android").put("client_id",client).put("version",BuildConfig.VERSION_NAME);if(accountHash!=null&&!accountHash.isEmpty())payload.put("account_hash",accountHash);byte[] data=payload.toString().getBytes(StandardCharsets.UTF_8);connection.setFixedLengthStreamingMode(data.length);try(OutputStream out=connection.getOutputStream()){out.write(data);}if(connection.getResponseCode()!=200)throw new IOException("usage");try(InputStream in=connection.getInputStream()){read(in,4096);}}finally{connection.disconnect();}
     }
     /** Retries transient failures so one 429 or timeout does not abort a whole refresh. */
     private JSONObject raw(String method,String path,JSONObject body)throws Exception{
