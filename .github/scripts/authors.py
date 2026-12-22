@@ -119,7 +119,7 @@ def normalize(value: str) -> tuple[str, str]:
     if UUID.match(text):
         return "uuid", text.lower()
     if HANDLE.match(text) and "://" not in text:
-        return "handle", text.lower()
+        return "handle", text
     parsed = urllib.parse.urlparse(text)
     if parsed.scheme not in ("http", "https") or parsed.hostname not in HOSTS:
         raise RegistryError(f"Ожидается ссылка на профиль в {HOSTS[0]} или {HOSTS[1]}: {value!r}")
@@ -132,7 +132,7 @@ def normalize(value: str) -> tuple[str, str]:
     if UUID.match(last):
         return "uuid", last.lower()
     if HANDLE.match(last):
-        return "handle", last.lower()
+        return "handle", last
     raise RegistryError(f"Не удалось разобрать автора из ссылки: {value!r}")
 
 
@@ -170,7 +170,7 @@ def locate(entries: list[str], target: str) -> int:
             entry_kind, entry_value = normalize(url)
         except RegistryError:
             continue
-        if entry_value == value:
+        if entry_value.lower() == value.lower():
             return index
     raise RegistryError(f"Автор не найден в list.txt: {target!r}")
 
@@ -193,9 +193,10 @@ def command_validate() -> int:
         except RegistryError as error:
             problems.append(f"{index}. {url}: {error}")
             continue
-        if value in seen:
-            problems.append(f"{index}. {url}: дубликат записи {seen[value]}")
-        seen[value] = index
+        key = value.lower()
+        if key in seen:
+            problems.append(f"{index}. {url}: дубликат записи {seen[key]}")
+        seen[key] = index
         try:
             profile = resolve(kind, value)
         except RegistryError as error:

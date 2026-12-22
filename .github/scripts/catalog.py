@@ -103,7 +103,7 @@ def previous(name: str) -> dict:
 
 def keys_of(url: str) -> set[str]:
     try:
-        return {registry.normalize(url)[1]}
+        return {registry.normalize(url)[1].lower()}
     except registry.RegistryError:
         return set()
 

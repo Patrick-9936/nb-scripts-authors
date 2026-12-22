@@ -295,7 +295,7 @@ def main(argv: list[str]) -> int:
             continue
         candidates.append(profile)
     for profile in sorted(candidates, key=lambda p: p["username"].lower()):
-        url = registry.canonical("handle", profile["username"].lower()) if registry.HANDLE.match(profile["username"]) else registry.canonical("uuid", profile["uuid"])
+        url = registry.canonical("handle", profile["username"]) if registry.HANDLE.match(profile["username"]) else registry.canonical("uuid", profile["uuid"])
         keep.append(url)
         added.append(f"{url} ({profile['name'] or profile['username']})")
 
