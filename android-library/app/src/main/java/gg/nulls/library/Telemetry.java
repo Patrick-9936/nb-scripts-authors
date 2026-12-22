@@ -13,7 +13,7 @@ final class Telemetry {
         try{
             byte[] digest=MessageDigest.getInstance("SHA-256").digest(("script-library-usage:"+uuid).getBytes(StandardCharsets.UTF_8));
             StringBuilder out=new StringBuilder(64);
-            for(byte value:digest)out.append(String.format("%02x",value));
+            for(byte value:digest)out.append(String.format("%02x",value&0xff));
             return out.toString();
         }catch(Exception ignored){return "";}
     }
