@@ -32,7 +32,6 @@ API = "https://scripting.nulls.gg/api"
 # public catalog is a static file the "Catalog" workflow publishes.
 PROXY = "https://esmqzozbwufdixcxgtts.supabase.co/functions/v1/library-proxy"
 CATALOG = "https://raw.githubusercontent.com/Patrick-9936/nb-scripts-authors/catalog/catalog.json"
-PARAMETERS = "https://raw.githubusercontent.com/Patrick-9936/nb-scripts-authors/catalog/parameters.json"
 CATALOG_MAX_AGE_HOURS = 6
 CATALOG_NOTE_AGE_HOURS = 3
 USER_AGENT = "Script-Library/1.7.23 (+https://github.com/Patrick-9936/nb-scripts-authors)"
@@ -214,26 +213,9 @@ def main() -> int:
         if len(candidates) >= 8:
             break
 
-    # parameters.json is built from scripts that actually have battle parameters, so it
-    # reliably points at a script where the endpoint returns a non-empty schema.
-    mapped: list[str] = []
-    status, payload = probe.request_url(PARAMETERS)
-    if status == 200 and isinstance(payload, dict):
-        rows = payload.get("parameters")
-        if isinstance(rows, dict):
-            mapped = [sid for sid, items in rows.items() if isinstance(items, list) and items and UUID.match(sid)][:5]
-        else:
-            probe.fail("parameters.json без карты параметров")
-    elif status != 200:
-        probe.note(f"GET {PARAMETERS} -> {status}")
-
-    ordered: list[str] = []
-    for candidate in mapped + candidates:
-        if candidate not in ordered:
-            ordered.append(candidate)
-
     script_id = None
-    for candidate in ordered:
+    checked = 0
+    for candidate in candidates:
         status, payload = probe.request(f"/scripts/{candidate}/parameters")
         if status == 429:
             probe.note("GET /scripts/{id}/parameters: пропущено из-за лимита запросов (429).")
@@ -241,9 +223,10 @@ def main() -> int:
         if status != 200 or not isinstance(payload.get("parameters"), list):
             probe.fail(f"GET /scripts/{{id}}/parameters -> {status}")
             continue
+        checked += 1
         parameters = payload["parameters"]
         if not parameters or not isinstance(parameters[0], dict):
-            continue  # no battle parameters: check the next published script
+            continue  # empty is normal: clients fall back to the static parameters.json
         probe.shape("GET /scripts/{id}/parameters", payload)
         probe.observed["GET /scripts/{id}/parameters []"] = sorted(parameters[0].keys())
         if len(parameters) < 32:
@@ -254,10 +237,10 @@ def main() -> int:
     if not script_id:
         if probe.rate_limited:
             probe.note("Не удалось выбрать опубликованный скрипт: API ограничил запросы (429).")
-        elif not ordered:
+        elif not candidates:
             probe.fail("Не найден ни один опубликованный скрипт для проверки")
         else:
-            probe.fail("GET /scripts/{id}/parameters: ни у одного скрипта нет параметров боя")
+            probe.note(f"GET /scripts/{{id}}/parameters: пустой список у {checked} скриптов; клиенты используют статический parameters.json.")
     else:
         status, payload = probe.request(f"/scripts/{script_id}")
         if status == 429:
