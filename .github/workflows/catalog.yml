@@ -35,6 +35,13 @@ jobs:
           python-version: '3.12'
       - name: Build catalog
         run: python3 .github/scripts/catalog.py "$RUNNER_TEMP/catalog"
+      - name: Warm code cache
+        env:
+          NULLS_USERNAME: ${{ secrets.NULLS_USERNAME }}
+          NULLS_PASSWORD: ${{ secrets.NULLS_PASSWORD }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: python3 .github/scripts/cache_code.py "$RUNNER_TEMP/catalog/catalog.json"
       - name: Publish to the catalog branch
         working-directory: ${{ runner.temp }}/catalog
         env:

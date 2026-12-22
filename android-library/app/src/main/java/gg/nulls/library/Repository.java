@@ -75,20 +75,32 @@ final class Repository {
     String loadCode(String id)throws Exception{Core.requireUuid(id);String cached=code(id);if(cached!=null)return cached;JSONObject account=api.identity();if(account==null)throw new IOException("Требуется вход");String accountId=account.getString("uuid");String value=Core.clean(api.request("GET","/scripts/"+id+"/content",null).getString("content"));synchronized(this){if(api.authenticated()&&accountId.equals(api.identity().optString("uuid"))&&codeBytes+value.length()*2<=24*1024*1024){code.put(id,value);codeBytes+=value.length()*2;}}return value;}
     void index(Progress p)throws Exception{
         if(indexing)return;Localizer language=new Localizer(context);indexing=true;cancelIndex=false;List<JSONObject> list=scripts();
-        int parallel=20;ExecutorService pool=Executors.newFixedThreadPool(parallel);CompletionService<Exception> jobs=new ExecutorCompletionService<>(pool);
+        int parallel=4;ExecutorService pool=Executors.newFixedThreadPool(parallel);CompletionService<Exception> jobs=new ExecutorCompletionService<>(pool);
         java.util.concurrent.atomic.AtomicLong cooldown=new java.util.concurrent.atomic.AtomicLong();int submitted=0,done=0,failed=0;
         try{
             for(JSONObject item:list){String id=item.getString("uuid");if(code(id)!=null)continue;jobs.submit(()->{
-                for(int attempt=0;attempt<3&&!cancelIndex;attempt++){
-                    long pause=cooldown.get()-System.currentTimeMillis();if(pause>0)Thread.sleep(pause);
+                if(cancelIndex)return null;
+                for(int attempt=0;attempt<4&&!cancelIndex;attempt++){
+                    long pause=cooldown.get()-System.currentTimeMillis();
+                    if(pause>0){try{Thread.sleep(Math.min(pause,4000));}catch(InterruptedException interrupted){Thread.currentThread().interrupt();return null;}}
                     try{loadCode(id);return null;}catch(Api.Failure error){
-                        if(error.status==429||error.status==502||error.status==503){cooldown.accumulateAndGet(System.currentTimeMillis()+1000L*(attempt+1),Math::max);if(attempt<2)continue;}
+                        if(error.status==429){long wait=error.retryAfter>0?error.retryAfter*1000L:(700L*(attempt+1));cooldown.accumulateAndGet(System.currentTimeMillis()+wait,Math::max);if(attempt<3)continue;return error;}
+                        if(error.status==502||error.status==503){cooldown.accumulateAndGet(System.currentTimeMillis()+500L*(attempt+1),Math::max);if(attempt<3)continue;return error;}
                         return error;
                     }catch(Exception error){return error;}
                 }return null;
             });submitted++;}
-            while(done<submitted&&!cancelIndex){Exception error=jobs.take().get();done++;if(error!=null){if(error instanceof Api.Failure&&(((Api.Failure)error).status==401||((Api.Failure)error).status==429))throw error;failed++;}
-                if(done%parallel==0||done==submitted){indexStatus=language.t("Код: ")+(list.size()-submitted+done)+" / "+list.size()+(failed>0?language.t(" · недоступно: ")+failed:"");p.update(indexStatus);}}
+            if(submitted==0){indexStatus=language.t("Код: ")+code.size()+" / "+list.size();p.update(indexStatus);return;}
+            int lastPosted=-1;
+            while(done<submitted&&!cancelIndex){
+                java.util.concurrent.Future<Exception> future=jobs.poll(200,java.util.concurrent.TimeUnit.MILLISECONDS);
+                if(future==null)continue;
+                Exception error;
+                try{error=future.get();}catch(InterruptedException interrupted){Thread.currentThread().interrupt();break;}
+                done++;if(error!=null){if(error instanceof Api.Failure&&((Api.Failure)error).status==401)throw error;failed++;}
+                int current=code.size();
+                if(current!=lastPosted&&(done%2==0||done==submitted)){lastPosted=current;indexStatus=language.t("Код: ")+current+" / "+list.size()+(failed>0?language.t(" · недоступно: ")+failed:"");p.update(indexStatus);}
+            }
             indexStatus=language.t("Код: ")+code.size()+" / "+list.size()+(cancelIndex?language.t(" · приостановлено"):"")+(failed>0?language.t(" · недоступно: ")+failed:"");p.update(indexStatus);
         }finally{cancelIndex=true;pool.shutdownNow();indexing=false;writeCodeCache();}
     }
