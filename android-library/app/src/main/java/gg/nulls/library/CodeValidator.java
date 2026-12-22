@@ -30,7 +30,7 @@ final class CodeValidator {
                 return new WebResourceResponse("text/plain","UTF-8",403,"Forbidden",java.util.Collections.emptyMap(),new ByteArrayInputStream(new byte[0]));
             }
         });
-        ui.postDelayed(timeout,10000);view.loadUrl("https://validator.local/validator/index.html");
+        ui.postDelayed(timeout,45000);view.loadUrl("https://validator.local/validator/index.html");
     }
     private final class Bridge {
         private final WebView owner;
