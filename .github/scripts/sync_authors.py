@@ -251,6 +251,13 @@ def main(argv: list[str]) -> int:
         except registry.RegistryError:
             listed.append((url, None))
     listed_uuids = {profile["uuid"] for _, profile in listed if profile}
+    listed_keys = set()
+    for url in entries:
+        try:
+            kind, value = registry.normalize(url)
+            listed_keys.add((kind, value.lower()))
+        except registry.RegistryError:
+            pass
 
     def excluded(uuid: str, username: str) -> bool:
         return uuid in overrides["exclude"] or username.lower() in overrides["exclude"]
@@ -295,7 +302,12 @@ def main(argv: list[str]) -> int:
             continue
         candidates.append(profile)
     for profile in sorted(candidates, key=lambda p: p["username"].lower()):
-        url = registry.canonical("handle", profile["username"]) if registry.HANDLE.match(profile["username"]) else registry.canonical("uuid", profile["uuid"])
+        handle = registry.HANDLE.match(profile["username"])
+        key = ("handle", profile["username"].lower()) if handle else ("uuid", profile["uuid"].lower())
+        if key in listed_keys:
+            continue
+        listed_keys.add(key)
+        url = registry.canonical("handle", profile["username"]) if handle else registry.canonical("uuid", profile["uuid"])
         keep.append(url)
         added.append(f"{url} ({profile['name'] or profile['username']})")
 
